@@ -46,14 +46,15 @@
 
 | 你的机型 | 内存 | 建议 | 预训练耗时（粗略估计） |
 |----------|------|------|------------------------|
-| MacBook Neo (A18 Pro) | 8GB | 用 **26M 版** + 数据子集，见下方[低配指南](#-8gb-低配机型指南) | 一晚上 |
+| MacBook Neo (A18 Pro) | 8GB | 用 **26M 版**（512/8层）+ 数据子集，见下方[内存分档指南](#-内存分档指南8gb--512gb-全覆盖) | 一晚上 |
 | MacBook Air / Pro M1~M2 | 8GB | 同上，26M + 数据子集 | 半天~一晚上 |
-| M 系列 16GB | 16GB | 26M 从容；64M 需调小 batch | 26M 数小时 |
-| M3/M4 Pro·Max 24GB+ | 24GB+ | 64M 默认参数直接跑；还能试 MoE 版 | 64M 半天~一天 |
+| M 系列 16GB | 16GB | 64M 主线（batch 16）；求稳先跑 26M | 26M 数小时 / 64M 一天 |
+| M3/M4 Pro 24GB | 24GB | 64M 主线默认参数直接跑；可试 MoE | 64M 半天 |
+| M 系列 Max 32GB+ | 32GB+ | 64M / 198M-MoE 随意，batch 还能开更大 | 64M 半天~一天 |
 
 > ⏱ 以上均为"预训练"阶段的估计。后续 SFT / LoRA / DPO 阶段数据量小得多，通常 1~2 小时内完成。
 >
-> 🎁 好消息：**所有脚本会自动检测你的设备（cuda > mps > cpu）和最合适的精度（bfloat16），全程不需要手动指定任何参数。**
+> 🎁 好消息：**所有脚本会自动检测你的设备（cuda > mps > cpu）和最合适的精度（bfloat16），全程不需要手动指定任何参数。** 不确定自己该用哪档配置？在仓库根目录跑 `python mac_preset.py`，自动检测内存并输出专属命令（覆盖 8GB → 512GB）。
 
 ---
 
@@ -72,6 +73,7 @@ modelscope download --dataset gongjy/minimind_dataset \
     pretrain_t2t_mini.jsonl sft_t2t_mini.jsonl dpo.jsonl --local_dir ./dataset
 
 # ③ 训练（cd 进 trainer 目录跑；先预训练、再 SFT）
+# 不确定自己该用多大 batch / 哪个模型？先回仓库根目录跑 python mac_preset.py（8GB~512GB 自动分档）
 cd trainer
 python train_pretrain.py --epochs 2 --batch_size 32 --max_seq_len 768
 python train_full_sft.py  --epochs 2 --batch_size 16 --max_seq_len 768
@@ -166,8 +168,8 @@ head -100000 ../dataset/pretrain_t2t_mini.jsonl > ../dataset/pretrain_subset.jso
 
 # 开始预训练！
 python train_pretrain.py \
-    --hidden_size 256 \        # 模型"脑容量"（26M 配置，主线 64M 是 768）
-    --num_hidden_layers 4 \    # 模型层数（26M 配置，主线 8 层）
+    --hidden_size 512 \        # 模型"脑容量"（26M 配置，主线 64M 是 768）
+    --num_hidden_layers 8 \    # 模型层数（26M 配置，上游官方 minimind2-small 即 512/8）
     --batch_size 16 \          # 每次喂多少条样本（8GB 内存机型建议 16）
     --max_seq_len 340 \        # 每条样本最多读多长
     --epochs 2                 # 全部数据读几遍
@@ -201,7 +203,7 @@ Epoch:[1/2](500/12500), loss: 6.8432, logits_loss: 6.8432, aux_loss: 0.0000, lr:
 head -50000 ../dataset/sft_t2t_mini.jsonl > ../dataset/sft_subset.jsonl
 
 python train_full_sft.py \
-    --hidden_size 256 --num_hidden_layers 4 \
+    --hidden_size 512 --num_hidden_layers 8 \
     --batch_size 16 --max_seq_len 768 --epochs 2
 ```
 
@@ -210,7 +212,7 @@ python train_full_sft.py \
 ### 3.4 （可选）DPO：让模型学会"挑好答案"
 
 ```bash
-python train_dpo.py --hidden_size 256 --num_hidden_layers 4
+python train_dpo.py --hidden_size 512 --num_hidden_layers 8
 ```
 
 到这里，`../out/` 目录下就有了你自己训出的完整模型权重（每个约 50MB）。
@@ -223,10 +225,10 @@ python train_dpo.py --hidden_size 256 --num_hidden_layers 4
 
 ```bash
 cd ..
-python eval_llm.py --load_from ./model --weight full_sft --hidden_size 256 --num_hidden_layers 4
+python eval_llm.py --load_from ./model --weight full_sft --hidden_size 512 --num_hidden_layers 8
 ```
 
-> ⚠️ `--hidden_size` 和 `--num_hidden_layers` 要和你训练时保持一致（26M 配置就是 256/4），否则会报权重形状错误。
+> ⚠️ `--hidden_size` 和 `--num_hidden_layers` 要和你训练时保持一致（26M 配置就是 512/8），否则会报权重形状错误。
 
 输入 `0` 进自动测试模式，你会看到类似输出：
 
@@ -236,7 +238,7 @@ python eval_llm.py --load_from ./model --weight full_sft --hidden_size 256 --num
 [Speed]: 45.23 tokens/s
 ```
 
-**它说得傻没关系**——26M 模型大约是一个人类婴儿的"脑容量"，能连贯输出中文句子就说明你的训练成功了 🎉。想让它更聪明？回头用全量数据训 64M 版（去掉 `--hidden_size 256 --num_hidden_layers 4` 即默认 64M 配置）。
+**它说得傻没关系**——26M 模型大约是一个人类婴儿的"脑容量"，能连贯输出中文句子就说明你的训练成功了 🎉。想让它更聪明？回头用全量数据训 64M 版（去掉 `--hidden_size 512 --num_hidden_layers 8` 即默认 64M 配置）。
 
 ---
 
@@ -254,15 +256,39 @@ python eval_llm.py --load_from ./model --weight full_sft --hidden_size 256 --num
 
 ---
 
-## 💻 8GB 低配机型指南（MacBook Neo / M1-M2 8GB 必读）
+## 💻 内存分档指南（8GB → 512GB 全覆盖）
 
-8GB 内存训练前先做三件事，可以避免 90% 的卡顿和崩溃：
+**懒人方式**：仓库根目录跑一条命令，自动检测你的机器并输出专属的完整训练命令（预训练/SFT/对话三步，含切数据子集的命令）：
 
-1. **关掉大内存应用**（浏览器开 20 个标签能吃掉 3GB+），训练时让系统尽量独占
-2. **加参数 `--num_workers 0`**（所有训练脚本通用）——Mac 的多进程数据加载会复制内存，8GB 上得不偿失
-3. **用 26M 配置 + batch_size 16 + 数据子集**（如上面 3.1 的命令），整套流程内存占用 < 1.5GB
+```bash
+python mac_preset.py          # 自动检测本机内存与芯片
+python mac_preset.py --list   # 只看全档位对照表
+```
 
-内存压力监控：打开"活动监视器" → 内存标签，只要"内存压力"是绿色/黄色就安全；变红说明开始用硬盘当内存了（会大幅变慢），此时调小 `batch_size`。
+<details open>
+<summary><b>全档位对照表</b>（点击可折叠）</summary>
+
+| 统一内存 | 典型机型 | 推荐模型 | 预训练 batch/累积 | 备选玩法 |
+|---------|---------|---------|------------------|---------|
+| ≤8GB | MacBook Neo (A18 Pro)、M1/M2 8GB | **26M** (512/8层) | 16 / 4 | 上 16GB 后跑 64M |
+| 16GB | M1~M4 各代 16GB | **64M 主线** | 16 / 4 | 求稳先跑 26M |
+| 24GB | M3/M4 Pro | **64M 主线** | 32 / 2 | 198M-MoE batch 16 |
+| 32~36GB | M2~M4 Max | **64M 主线** | 32 / 1 | 198M-MoE batch 24 |
+| 48~64GB | M2~M4 Max | **64M 主线** | 64 / 1 | 198M-MoE batch 32 |
+| 96~128GB | M3/M4 Ultra | **198M-MoE** | 64 / 1 | 104M Dense (768/16层) |
+| 192~512GB | M2/M3 Ultra | **198M-MoE** | 128 / 1 | 自定义 1024/16层(约250M) |
+
+> 模型配置对照（来自上游官方表格）：26M = `--hidden_size 512 --num_hidden_layers 8`；64M 主线 = 768/8（默认）；104M = 768/16；198M-MoE = 768/8 + `--use_moe 1`。
+
+</details>
+
+**无论哪个档位都适用的三件事**：
+
+1. **训练时关掉大内存应用**——浏览器开 20 个标签能吃掉 3GB+，档位越低影响越大
+2. **低档位用数据子集**——8GB 档切 10 万行、16GB 档切 20 万行再预训练，`python mac_preset.py` 输出的命令里已包含切子集命令；高档位（24GB+）直接全量
+3. **盯住"内存压力"**——打开"活动监视器" → 内存标签：绿色/黄色 = 安全；变红 = 开始用硬盘当内存了（速度大幅下降），此时调小 `batch_size`、加大 `--accumulation_steps`
+
+> 💡 想知道"为什么 8GB 内存不是瓶颈"？26M 模型权重 + 梯度 + 优化器状态总共不到 0.5GB，决定耗时的是芯片算力。真正的分档意义在于：**帮你把模型规模、batch 大小、数据量三者的搭配选到"这台机器等得起"的程度**。
 
 ---
 
