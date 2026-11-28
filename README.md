@@ -116,6 +116,14 @@ python3 -c "import torch; print('MPS 可用:', torch.backends.mps.is_available()
 
 看到 **`MPS 可用: True`** 就说明你的 Mac 可以用 GPU 训练了 ✅。如果是 `False`，请升级 PyTorch：`pip3 install -U torch`。
 
+### 1.4 环境自检（可选但强烈建议）
+
+```bash
+python smoke_test_mps.py
+```
+
+仓库自带的冒烟测试，1 分钟内跑完 5 项检查（设备选择、精度规则、混合精度上下文、完整训练步、模型生成）。**全部输出 `ALL SMOKE TESTS PASSED ✅` 即代表你的 Mac 可以正常训练**——这也是本仓库所有适配代码的实测依据，详见[实测验证](#-实测验证可复现)章节。
+
 ---
 
 ## 📦 第二步：下载数据（约 10~30 分钟，取决于网速）
@@ -348,6 +356,53 @@ python mac_preset.py --list   # 只看全档位对照表
 
 ---
 
+## 🔬 实测验证（可复现）
+
+**口说无凭，以下每一条都可以在你自己的 Mac 上复跑**。测试环境：Apple M4 Max / 48GB 统一内存 / macOS / PyTorch 2.15.0 / Python 3.12。
+
+### 验证一：单元冒烟测试（仓库自带，1 分钟跑完）
+
+```bash
+python smoke_test_mps.py
+```
+
+验证设备选择、精度回退规则、autocast 上下文、模型前向/反向/优化器步进、generate 采样共 5 项。**重点看 [4] 的 loss 数值**：随机初始化模型的 loss 理论值 = ln(词表大小) = ln(6400) ≈ **8.76**，实测 8.79——对上了，说明整条数值计算路径是正确的，而不是"跑起来不报错但算的不对"：
+
+```
+[1] pick_device -> mps
+[2] resolve_dtype MPS 规则通过: bfloat16 保留 / float16→bfloat16 / float32 保留
+[3] make_autocast_ctx 通过
+[4] MPS 训练步通过, loss=8.7899 (随机初始化理论值≈8.76), dtype=torch.bfloat16
+[5] MPS 生成通过, 输出形状 = (1, 24)
+ALL SMOKE TESTS PASSED ✅
+```
+
+### 验证二：真实脚本训练（跑的是 `train_pretrain.py` 本体，不是测试桩）
+
+用合成数据（400 行中文短句）在 MPS 上完整跑通预训练脚本，loss 从 8.44 稳定下降到 7.93（随机模型的理论起点是 8.76，说明模型真的在"学习"）：
+
+```
+Epoch:[1/1](10/50), loss: 8.4357, logits_loss: 8.4357, aux_loss: 0.0000, lr: 0.00045703, epoch_time: 0.0min
+Epoch:[1/1](20/50), loss: 8.2396, ...
+Epoch:[1/1](30/50), loss: 8.0575, ...
+Epoch:[1/1](40/50), loss: 7.9931, ...
+Epoch:[1/1](50/50), loss: 7.9314, ...
+```
+
+同时验证了 checkpoint 保存/恢复路径（含 `torch.mps.empty_cache()` 缓存清理），产物正常。
+
+### 验证三：内存分档助手回归（16 个内存值全通过）
+
+`mac_preset.py` 对 4 / 8 / 12 / 16 / 20 / 24 / 28 / 32 / 40 / 48 / 72 / 96 / 128 / 160 / 192 / 512 GB 共 **16 个内存值**逐一回归，各档位输出的模型配置与命令均正确，覆盖 MacBook Neo 8GB 到 M3/M4 Ultra 512GB 全区间。
+
+### 验证四：配置准确性核对
+
+文档中所有模型配置（26M=512/8层、64M=768/8、104M=768/16、198M-MoE=768/8+4experts）逐一对照**上游官方配置表**核实——此前教程中曾误写 26M 为 256/4 层（实际约 5M 参数），已全部修正。
+
+> 💡 在你的 Mac 上跑一遍 `python smoke_test_mps.py`，如果输出和上面一致（loss 数值可能有 ±0.1 的浮点差异），就说明这份适配在你的机器上同样是好的。
+
+---
+
 ## 🔧 本仓库相对上游改了什么（15 个文件，+145/-73）
 
 给关心技术细节的人。**所有改动都是"按设备类型自动分支"，CUDA 路径行为与上游完全一致**，已在上游 PR [#965](https://github.com/jingyaogong/minimind/pull/965) 中提交评审：
@@ -364,7 +419,7 @@ python mac_preset.py --list   # 只看全档位对照表
 
 **刻意未改**：模型核心 `model_minimind.py` 零修改——注意力用的是 PyTorch 原生 SDPA，MPS 原生支持，这正是本项目比依赖 flash-attn 库的项目更适合 Mac 的原因。
 
-**实机验证**：M4 Max (48GB) 上 26M/64M 配置预训练 50 步冒烟 + checkpoint 保存恢复全部通过；loss 曲线正常下降。
+**实机验证**：见上方 [🔬 实测验证（可复现）](#-实测验证可复现) 章节——单元冒烟、真实脚本训练、16 档内存回归、配置核对，全部通过且可自行复跑。
 
 ---
 
